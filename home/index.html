@@ -1,0 +1,457 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Roblox Limited Price Monitor</title>
+<style>
+  :root { color-scheme: light; }
+  body { font-family: Arial, sans-serif; margin: 1.5rem; background: #fff; color: #111; }
+  body[data-theme="dark"] { color-scheme: dark; background: #171717; color: #eee; }
+  body[data-theme="dark"] input, body[data-theme="dark"] select, body[data-theme="dark"] button, body[data-theme="dark"] textarea { background: #292929; color: #eee; border: 1px solid #666; }
+  nav { display: flex; flex-wrap: wrap; gap: .4rem; margin: 1rem 0; }
+  nav button[aria-selected="true"] { font-weight: bold; outline: 2px solid currentColor; }
+  section[hidden] { display: none; }
+  fieldset { margin: 1rem 0; padding: .8rem; }
+  label { display: block; margin: .45rem 0; }
+  label input, label select { margin-left: .4rem; }
+  .setting-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: .2rem 1rem; }
+  .muted { opacity: .75; }
+  .price { font-size: 1.5rem; font-weight: bold; }
+  .id-row { margin: .5rem 0; padding: .5rem; border: 1px solid #888; }
+  .id-row button { margin-left: .5rem; }
+  table { border-collapse: collapse; }
+  th, td { border: 1px solid #888; padding: .35rem .55rem; text-align: left; }
+  .actions { display: flex; flex-wrap: wrap; gap: .5rem; margin: .7rem 0; }
+</style>
+</head>
+<body data-theme="light">
+<h1>Roblox Limited Price Monitor</h1>
+<p class="muted">Tracks the lowest resale price for saved Roblox catalog asset IDs. Checks run in this browser while this page is open.</p>
+
+<nav aria-label="Main tabs">
+  <button type="button" data-tab="monitor" aria-selected="true">Monitor</button>
+  <button type="button" data-tab="ids" aria-selected="false">ID List</button>
+  <button type="button" data-tab="settings" aria-selected="false">Settings</button>
+  <button type="button" data-tab="history" aria-selected="false">History</button>
+</nav>
+
+<section id="tab-monitor">
+  <h2>Monitor</h2>
+  <div class="actions">
+    <button id="startBtn" type="button">Start monitoring</button>
+    <button id="stopBtn" type="button" disabled>Stop monitoring</button>
+    <button id="notifyBtn" type="button">Enable notifications</button>
+    <button id="testSoundBtn" type="button">Test sound</button>
+  </div>
+  <p>Status: <strong id="status">Stopped</strong></p>
+  <p>Next check: <span id="nextCheck">—</span></p>
+  <p>Last check: <span id="lastCheck">—</span></p>
+  <p id="monitorSummary">No IDs added yet.</p>
+  <div id="monitorCards"></div>
+  <p id="errorMessage" role="status"></p>
+</section>
+
+<section id="tab-ids" hidden>
+  <h2>Tracked IDs</h2>
+  <p>Add Roblox catalog asset IDs. You can track multiple items at once.</p>
+  <label>Asset ID <input id="newAssetId" inputmode="numeric" placeholder="Example: 1031429"></label>
+  <label>Optional nickname <input id="newNickname" placeholder="My limited"></label>
+  <div class="actions"><button id="addIdBtn" type="button">Add ID</button><button id="exportIdsBtn" type="button">Export ID list</button><button id="importIdsBtn" type="button">Import ID list</button></div>
+  <textarea id="importBox" rows="3" cols="55" placeholder="Paste exported JSON here" hidden></textarea>
+  <div id="idList"></div>
+</section>
+
+<section id="tab-settings" hidden>
+  <h2>Settings</h2>
+  <p class="muted">Settings save automatically in this browser. There are more than 50 adjustable options across five categories.</p>
+  <div class="actions">
+    <button type="button" id="saveSettingsBtn">Save settings now</button>
+    <button type="button" id="resetSettingsBtn">Reset settings</button>
+  </div>
+  <div id="settingsCategories"></div>
+</section>
+
+<section id="tab-history" hidden>
+  <h2>Price history</h2>
+  <div class="actions"><button type="button" id="clearHistoryBtn">Clear history</button><button type="button" id="exportHistoryBtn">Export history</button></div>
+  <div id="historyList"></div>
+</section>
+
+<script>
+(() => {
+  "use strict";
+
+  const DEFAULTS = {
+    appearance: {
+      theme: "device", compact: false, showAssetNames: true, showAssetIds: true,
+      showLastChecked: true, showNextCheck: true, showStatusText: true, use24HourTime: false
+    },
+    monitoring: {
+      intervalSeconds: 30, requestTimeoutSeconds: 15, autoStart: false, checkOnAdd: true,
+      checkOnPageFocus: false, pauseWhenHidden: false, retryCount: 1, retryDelaySeconds: 5,
+      onlyNotifyOnIncrease: true, trackPriceHistory: true, historyLimit: 100,
+      showUnavailableItems: true, refreshAllTogether: false, staggerChecksMs: 500,
+      useCatalogEndpoint: true
+    },
+    alerts: {
+      beepAt4000: true, alarmAt5000: true, chaoticAt10000: true, beepFrequency: 880,
+      beepDurationMs: 220, alarmDurationSeconds: 8, chaoticDurationSeconds: 8,
+      soundVolume: 0.35, soundCooldownSeconds: 10, playOnEveryCheck: false,
+      alertOnFirstLoad: false, alertOnTierUpgrade: true, alertOnPriceDrop: false,
+      soundForUnavailable: false, useDistinctTierSounds: true, testSoundType: "beep"
+    },
+    notifications: {
+      browserNotifications: true, notifyAt4000: true, notifyAt5000: true,
+      notifyAt10000: true, notifyOnPriceDrop: false, notifyOnUnavailable: false,
+      notificationCooldownMinutes: 30, includeAssetName: true,
+      includePrice: true, keepPageTitleUpdated: true
+    },
+    data: {
+      saveIdsLocally: true, saveSettingsLocally: true, saveHistoryLocally: true,
+      rememberLastPrices: true, confirmDelete: true, confirmClearHistory: true,
+      exportIncludesHistory: false, anonymizeHistoryLabels: false
+    }
+  };
+
+  const SETTINGS = [
+    ["appearance","theme","Appearance theme","select",[["device","Device default"],["light","Light"],["dark","Dark"]]],
+    ["appearance","compact","Use compact layout","checkbox"],["appearance","showAssetNames","Show asset names","checkbox"],
+    ["appearance","showAssetIds","Show asset IDs","checkbox"],["appearance","showLastChecked","Show last-check time","checkbox"],
+    ["appearance","showNextCheck","Show next-check countdown","checkbox"],["appearance","showStatusText","Show status text","checkbox"],
+    ["appearance","use24HourTime","Use 24-hour time","checkbox"],
+    ["monitoring","intervalSeconds","Check interval (seconds)","number",1,3600],
+    ["monitoring","requestTimeoutSeconds","Request timeout (seconds)","number",3,60],
+    ["monitoring","autoStart","Start monitoring automatically","checkbox"],["monitoring","checkOnAdd","Check an ID when added","checkbox"],
+    ["monitoring","checkOnPageFocus","Check when page becomes active","checkbox"],["monitoring","pauseWhenHidden","Pause checks when tab is hidden","checkbox"],
+    ["monitoring","retryCount","Retry attempts","number",0,5],["monitoring","retryDelaySeconds","Delay between retries (seconds)","number",1,60],
+    ["monitoring","onlyNotifyOnIncrease","Only alert when crossing upward into a tier","checkbox"],
+    ["monitoring","trackPriceHistory","Record price history","checkbox"],["monitoring","historyLimit","Maximum history entries","number",10,1000],
+    ["monitoring","showUnavailableItems","Show unavailable items","checkbox"],["monitoring","refreshAllTogether","Check all IDs at once","checkbox"],
+    ["monitoring","staggerChecksMs","Delay between item checks (ms)","number",0,10000],
+    ["monitoring","useCatalogEndpoint","Use Roblox catalog details endpoint","checkbox"],
+    ["alerts","beepAt4000","Beep at 4,000+","checkbox"],["alerts","alarmAt5000","Alarm at 5,000+","checkbox"],
+    ["alerts","chaoticAt10000","Chaotic sound at 10,000+","checkbox"],["alerts","beepFrequency","Beep frequency (Hz)","number",100,2000],
+    ["alerts","beepDurationMs","Beep length (ms)","number",50,2000],["alerts","alarmDurationSeconds","Alarm duration (seconds)","number",1,30],
+    ["alerts","chaoticDurationSeconds","Chaotic sound duration (seconds)","number",1,30],
+    ["alerts","soundVolume","Sound volume (0–1)","number",0,1,0.05],
+    ["alerts","soundCooldownSeconds","Sound cooldown (seconds)","number",0,300],
+    ["alerts","playOnEveryCheck","Repeat sound on every qualifying check","checkbox"],
+    ["alerts","alertOnFirstLoad","Alert if first check is already above threshold","checkbox"],
+    ["alerts","alertOnTierUpgrade","Alert when moving to a higher tier","checkbox"],
+    ["alerts","alertOnPriceDrop","Alert when price drops","checkbox"],["alerts","soundForUnavailable","Sound when item is unavailable","checkbox"],
+    ["alerts","useDistinctTierSounds","Use a different sound for each tier","checkbox"],
+    ["alerts","testSoundType","Test sound type","select",[["beep","Beep"],["alarm","Alarm"],["chaotic","Chaotic"]]],
+    ["notifications","browserNotifications","Enable browser notifications","checkbox"],
+    ["notifications","notifyAt4000","Notify at 4,000+","checkbox"],["notifications","notifyAt5000","Notify at 5,000+","checkbox"],
+    ["notifications","notifyAt10000","Notify at 10,000+","checkbox"],["notifications","notifyOnPriceDrop","Notify on price drops","checkbox"],
+    ["notifications","notifyOnUnavailable","Notify when item is unavailable","checkbox"],
+    ["notifications","notificationCooldownMinutes","Notification cooldown (minutes)","number",0,1440],
+    ["notifications","includeAssetName","Include item name in notification","checkbox"],
+    ["notifications","includePrice","Include price in notification","checkbox"],
+    ["notifications","keepPageTitleUpdated","Show highest tracked price in page title","checkbox"],
+    ["data","saveIdsLocally","Save ID list in this browser","checkbox"],["data","saveSettingsLocally","Save settings in this browser","checkbox"],
+    ["data","saveHistoryLocally","Save history in this browser","checkbox"],["data","rememberLastPrices","Remember previous prices","checkbox"],
+    ["data","confirmDelete","Confirm before deleting an ID","checkbox"],["data","confirmClearHistory","Confirm before clearing history","checkbox"],
+    ["data","exportIncludesHistory","Include history in exports","checkbox"],["data","anonymizeHistoryLabels","Hide item nicknames in history","checkbox"]
+  ];
+
+  const CATEGORY_NAMES = {appearance:"Appearance",monitoring:"Monitoring",alerts:"Alerts & Audio",notifications:"Notifications",data:"Data & Storage"};
+  let settings = structuredClone(DEFAULTS);
+  let ids = [];
+  let history = [];
+  let lastPrices = {};
+  let previousTiers = {};
+  let lastNotified = {};
+  let timer = null;
+  let countdownTimer = null;
+  let nextDue = 0;
+  let audioContext = null;
+  let lastSoundAt = 0;
+
+  const $ = id => document.getElementById(id);
+  const load = (key, fallback) => { try { const v = localStorage.getItem(key); return v ? JSON.parse(v) : fallback; } catch { return fallback; } };
+  function persist() {
+    if (settings.data.saveSettingsLocally) localStorage.setItem("rlxpm_settings", JSON.stringify(settings));
+    if (settings.data.saveIdsLocally) localStorage.setItem("rlxpm_ids", JSON.stringify(ids));
+    if (settings.data.saveHistoryLocally) localStorage.setItem("rlxpm_history", JSON.stringify(history));
+    if (settings.data.rememberLastPrices) localStorage.setItem("rlxpm_prices", JSON.stringify(lastPrices));
+  }
+  function applyTheme() {
+    const choice = settings.appearance.theme;
+    const dark = choice === "dark" || (choice === "device" && matchMedia("(prefers-color-scheme: dark)").matches);
+    document.body.dataset.theme = dark ? "dark" : "light";
+  }
+  function renderSettings() {
+    const root = $("settingsCategories");
+    root.replaceChildren();
+    for (const category of Object.keys(CATEGORY_NAMES)) {
+      const fieldset = document.createElement("fieldset");
+      const legend = document.createElement("legend");
+      legend.textContent = CATEGORY_NAMES[category] + " (" + SETTINGS.filter(s => s[0] === category).length + " settings)";
+      fieldset.append(legend);
+      const grid = document.createElement("div"); grid.className = "setting-grid";
+      for (const spec of SETTINGS.filter(s => s[0] === category)) {
+        const [, key, label, type, ...extra] = spec;
+        const wrapper = document.createElement("label"); wrapper.textContent = label + " ";
+        let control;
+        if (type === "select") {
+          control = document.createElement("select");
+          for (const [value, text] of extra[0]) { const option = document.createElement("option"); option.value = value; option.textContent = text; control.append(option); }
+          control.value = settings[category][key];
+        } else if (type === "checkbox") {
+          control = document.createElement("input"); control.type = "checkbox"; control.checked = settings[category][key];
+        } else {
+          control = document.createElement("input"); control.type = "number"; control.min = extra[0]; control.max = extra[1];
+          if (extra[2]) control.step = extra[2];
+          control.value = settings[category][key];
+        }
+        control.addEventListener("change", () => {
+          let value = type === "checkbox" ? control.checked : type === "number" ? Number(control.value) : control.value;
+          if (type === "number") value = Math.min(Number(control.max), Math.max(Number(control.min), value));
+          settings[category][key] = value;
+          if (key === "theme") applyTheme();
+          if (key === "historyLimit") { history = history.slice(-value); renderHistory(); }
+          persist();
+        });
+        wrapper.append(control); grid.append(wrapper);
+      }
+      fieldset.append(grid); root.append(fieldset);
+    }
+  }
+  function renderIds() {
+    const root = $("idList"); root.replaceChildren();
+    if (!ids.length) { root.textContent = "No IDs saved."; return; }
+    ids.forEach((item, index) => {
+      const row = document.createElement("div"); row.className = "id-row";
+      const label = document.createElement("strong"); label.textContent = (item.name || "Asset") + " — " + item.id;
+      const remove = document.createElement("button"); remove.textContent = "Remove"; remove.type = "button";
+      remove.addEventListener("click", () => {
+        if (settings.data.confirmDelete && !confirm("Remove this asset ID?")) return;
+        ids.splice(index, 1); delete lastPrices[item.id]; delete previousTiers[item.id];
+        persist(); renderIds(); renderCards();
+      });
+      row.append(label, remove); root.append(row);
+    });
+  }
+  function renderCards() {
+    const root = $("monitorCards"); root.replaceChildren();
+    $("monitorSummary").textContent = ids.length + " item(s) in your list.";
+    for (const item of ids) {
+      const card = document.createElement("fieldset");
+      const legend = document.createElement("legend"); legend.textContent = item.name || ("Asset " + item.id);
+      const price = document.createElement("p"); price.className = "price";
+      const value = lastPrices[item.id];
+      price.textContent = value == null ? "Price: not checked" : "R$ " + Number(value).toLocaleString();
+      const idLine = document.createElement("p"); idLine.textContent = "Asset ID: " + item.id;
+      card.append(legend, price);
+      if (settings.appearance.showAssetIds) card.append(idLine);
+      root.append(card);
+    }
+  }
+  function renderHistory() {
+    const root = $("historyList"); root.replaceChildren();
+    if (!history.length) { root.textContent = "No price history yet."; return; }
+    const table = document.createElement("table");
+    const head = document.createElement("tr");
+    ["Time","Item","Asset ID","Lowest resale price"].forEach(t => { const th = document.createElement("th"); th.textContent = t; head.append(th); });
+    table.append(head);
+    history.slice().reverse().forEach(entry => {
+      const tr = document.createElement("tr");
+      [new Date(entry.time).toLocaleString(), settings.data.anonymizeHistoryLabels ? "Tracked item" : entry.name, entry.id, entry.price == null ? "Unavailable" : "R$ " + Number(entry.price).toLocaleString()]
+        .forEach(t => { const td = document.createElement("td"); td.textContent = t; tr.append(td); });
+      table.append(tr);
+    });
+    root.append(table);
+  }
+  function addHistory(item, price) {
+    if (!settings.monitoring.trackPriceHistory) return;
+    history.push({time:Date.now(), id:item.id, name:item.name || "Asset " + item.id, price});
+    history = history.slice(-settings.monitoring.historyLimit);
+    persist(); renderHistory();
+  }
+  function tier(price) { return price >= 10000 ? 3 : price >= 5000 ? 2 : price >= 4000 ? 1 : 0; }
+  function getAudio() {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return null;
+    if (!audioContext) audioContext = new AudioCtx();
+    if (audioContext.state === "suspended") audioContext.resume();
+    return audioContext;
+  }
+  function tone(ctx, frequency, start, duration, type="sine", volume=settings.alerts.soundVolume) {
+    const osc = ctx.createOscillator(), gain = ctx.createGain();
+    osc.type = type; osc.frequency.setValueAtTime(frequency, start);
+    gain.gain.setValueAtTime(0.0001, start);
+    gain.gain.exponentialRampToValueAtTime(Math.max(0.0002, volume), start + 0.015);
+    gain.gain.setValueAtTime(Math.max(0.0002, volume), start + Math.max(.02,duration-.03));
+    gain.gain.exponentialRampToValueAtTime(0.0001, start + duration);
+    osc.connect(gain); gain.connect(ctx.destination); osc.start(start); osc.stop(start + duration + .02);
+  }
+  async function playSound(type) {
+    const now = Date.now();
+    if (now - lastSoundAt < settings.alerts.soundCooldownSeconds * 1000) return;
+    lastSoundAt = now;
+    const ctx = getAudio(); if (!ctx) return;
+    const start = ctx.currentTime;
+    if (type === "beep") tone(ctx, settings.alerts.beepFrequency, start, settings.alerts.beepDurationMs/1000, "sine");
+    if (type === "alarm") {
+      const duration = settings.alerts.alarmDurationSeconds;
+      for (let t=0; t<duration; t+=.45) {
+        tone(ctx, t%0.9<.45 ? 740 : 520, start+t, .38, "square", settings.alerts.soundVolume*.65);
+      }
+    }
+    if (type === "chaotic") {
+      const duration = settings.alerts.chaoticDurationSeconds;
+      for (let t=0; t<duration; t+=.12) {
+        tone(ctx, 180 + Math.random()*1500, start+t, .10, ["sawtooth","square","triangle"][Math.floor(Math.random()*3)], settings.alerts.soundVolume*.45);
+      }
+    }
+  }
+  function notify(item, price, level) {
+    if (!settings.notifications.browserNotifications || Notification.permission !== "granted") return;
+    const key = item.id + ":" + level;
+    const cooldown = settings.notifications.notificationCooldownMinutes * 60000;
+    if (Date.now() - (lastNotified[key] || 0) < cooldown) return;
+    lastNotified[key] = Date.now();
+    const title = settings.notifications.includeAssetName ? (item.name || "Roblox limited alert") : "Roblox price alert";
+    const body = (settings.notifications.includePrice ? "Lowest resale price: R$ " + Number(price).toLocaleString() : "Price threshold reached.");
+    new Notification(title, {body, tag:key});
+  }
+  async function fetchPrice(item) {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), settings.monitoring.requestTimeoutSeconds*1000);
+    try {
+      const url = "https://catalog.roblox.com/v1/catalog/items/" + encodeURIComponent(item.id) + "/details?itemType=Asset";
+      const response = await fetch(url, {signal:controller.signal});
+      if (!response.ok) throw new Error("Roblox API returned HTTP " + response.status);
+      const data = await response.json();
+      return data.lowestResalePrice ?? null;
+    } finally { clearTimeout(timeout); }
+  }
+  async function checkOne(item) {
+    let price = null, error = null;
+    for (let attempt=0; attempt<=settings.monitoring.retryCount; attempt++) {
+      try { price = await fetchPrice(item); error = null; break; }
+      catch (e) { error = e; if (attempt < settings.monitoring.retryCount) await new Promise(r=>setTimeout(r,settings.monitoring.retryDelaySeconds*1000)); }
+    }
+    if (error) {
+      $("errorMessage").textContent = "Some checks failed: " + error.message + ". Roblox may block browser requests (CORS); GitHub Pages cannot bypass that.";
+      if (settings.monitoring.showUnavailableItems) addHistory(item, null);
+      return;
+    }
+    const old = lastPrices[item.id];
+    const currentTier = price == null ? 0 : tier(price);
+    const oldTier = previousTiers[item.id] ?? 0;
+    lastPrices[item.id] = price;
+    previousTiers[item.id] = currentTier;
+    addHistory(item, price);
+    if (price != null && currentTier > 0) {
+      const isNew = old === undefined;
+      const crossed = currentTier > oldTier;
+      const shouldAlert = settings.alerts.playOnEveryCheck || (!isNew && crossed && settings.monitoring.alertOnTierUpgrade) || (isNew && settings.alerts.alertOnFirstLoad);
+      if (shouldAlert) {
+        if (currentTier >= 3 && settings.alerts.chaoticAt10000) await playSound("chaotic");
+        else if (currentTier >= 2 && settings.alerts.alarmAt5000) await playSound("alarm");
+        else if (currentTier >= 1 && settings.alerts.beepAt4000) await playSound("beep");
+      }
+      if ((currentTier >= 1 && settings.notifications.notifyAt4000) ||
+          (currentTier >= 2 && settings.notifications.notifyAt5000) ||
+          (currentTier >= 3 && settings.notifications.notifyAt10000)) notify(item, price, currentTier);
+    }
+    if (old != null && price != null && price < old && settings.alerts.alertOnPriceDrop && settings.notifications.notifyOnPriceDrop) notify(item, price, "drop");
+    persist(); renderCards();
+    if (settings.notifications.keepPageTitleUpdated) {
+      const highest = Math.max(0, ...Object.values(lastPrices).filter(v=>typeof v==="number"));
+      document.title = highest ? "R$ " + highest.toLocaleString() + " — Limited Monitor" : "Roblox Limited Price Monitor";
+    }
+  }
+  let checking = false;
+  async function checkAll() {
+    if (checking || !ids.length) return;
+    checking = true; $("errorMessage").textContent = "";
+    $("lastCheck").textContent = new Date().toLocaleTimeString();
+    try {
+      for (let i=0; i<ids.length; i++) {
+        if (!running) break;
+        await checkOne(ids[i]);
+        if (!settings.monitoring.refreshAllTogether && i < ids.length-1) await new Promise(r=>setTimeout(r,settings.monitoring.staggerChecksMs));
+      }
+    } finally { checking = false; }
+  }
+  let running = false;
+  function updateCountdown() {
+    $("nextCheck").textContent = running ? Math.max(0, Math.ceil((nextDue-Date.now())/1000)) + " seconds" : "—";
+  }
+  function schedule() {
+    clearTimeout(timer); clearInterval(countdownTimer);
+    if (!running) return;
+    nextDue = Date.now() + settings.monitoring.intervalSeconds*1000;
+    updateCountdown(); countdownTimer = setInterval(updateCountdown, 1000);
+    timer = setTimeout(async () => {
+      if (!(settings.monitoring.pauseWhenHidden && document.hidden)) await checkAll();
+      schedule();
+    }, settings.monitoring.intervalSeconds*1000);
+  }
+  function start() {
+    if (!ids.length) { $("errorMessage").textContent = "Add at least one asset ID first."; return; }
+    running = true; $("status").textContent = "Running"; $("startBtn").disabled = true; $("stopBtn").disabled = false;
+    checkAll(); schedule();
+  }
+  function stop() {
+    running = false; clearTimeout(timer); clearInterval(countdownTimer);
+    $("status").textContent = "Stopped"; $("startBtn").disabled = false; $("stopBtn").disabled = true; updateCountdown();
+  }
+  document.querySelectorAll("nav button").forEach(button => button.addEventListener("click", () => {
+    document.querySelectorAll("nav button").forEach(b=>b.setAttribute("aria-selected", String(b===button)));
+    ["monitor","ids","settings","history"].forEach(tab => $("tab-"+tab).hidden = tab !== button.dataset.tab);
+  }));
+  $("addIdBtn").addEventListener("click", async () => {
+    const id = $("newAssetId").value.trim();
+    const name = $("newNickname").value.trim();
+    if (!/^\d+$/.test(id)) { alert("Enter a numeric Roblox asset ID."); return; }
+    if (ids.some(x=>x.id===id)) { alert("That ID is already in the list."); return; }
+    ids.push({id,name}); $("newAssetId").value=""; $("newNickname").value="";
+    persist(); renderIds(); renderCards();
+    if (settings.monitoring.checkOnAdd && running) await checkOne(ids[ids.length-1]);
+  });
+  $("startBtn").addEventListener("click", start); $("stopBtn").addEventListener("click", stop);
+  $("notifyBtn").addEventListener("click", async () => {
+    if (!("Notification" in window)) { alert("This browser does not support notifications."); return; }
+    const permission = await Notification.requestPermission();
+    alert(permission === "granted" ? "Notifications enabled." : "Notification permission was not granted.");
+  });
+  $("testSoundBtn").addEventListener("click", () => playSound(settings.alerts.testSoundType));
+  $("saveSettingsBtn").addEventListener("click", () => { persist(); alert("Settings saved in this browser."); });
+  $("resetSettingsBtn").addEventListener("click", () => {
+    if (!confirm("Reset all settings to their defaults?")) return;
+    settings = structuredClone(DEFAULTS); persist(); renderSettings(); applyTheme();
+  });
+  $("clearHistoryBtn").addEventListener("click", () => {
+    if (settings.data.confirmClearHistory && !confirm("Clear all price history?")) return;
+    history=[]; persist(); renderHistory();
+  });
+  function download(name, content) {
+    const a=document.createElement("a"), url=URL.createObjectURL(new Blob([content],{type:"application/json"}));
+    a.href=url; a.download=name; a.click(); URL.revokeObjectURL(url);
+  }
+  $("exportIdsBtn").addEventListener("click", () => download("roblox-limited-ids.json",JSON.stringify(ids,null,2)));
+  $("importIdsBtn").addEventListener("click", () => {
+    const box=$("importBox"); box.hidden=!box.hidden;
+    if (!box.hidden) { box.focus(); const button=document.createElement("button"); button.textContent="Apply import"; button.id="applyImportBtn"; box.after(button);
+      button.addEventListener("click",()=>{ try { const incoming=JSON.parse(box.value); if(!Array.isArray(incoming)||incoming.some(x=>!x||!/^\d+$/.test(String(x.id)))) throw Error(); ids=incoming.map(x=>({id:String(x.id),name:String(x.name||"")})); persist(); renderIds(); renderCards(); box.hidden=true; button.remove(); } catch { alert("Invalid ID-list JSON."); } }); }
+  });
+  $("exportHistoryBtn").addEventListener("click", () => download("roblox-limited-history.json",JSON.stringify(settings.data.exportIncludesHistory?{ids,history}:history,null,2)));
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden && settings.monitoring.checkOnPageFocus && running) checkAll();
+  });
+  if (window.matchMedia) matchMedia("(prefers-color-scheme: dark)").addEventListener?.("change", applyTheme);
+
+  const savedSettings=load("rlxpm_settings",null);
+  if (savedSettings) for (const category of Object.keys(DEFAULTS)) settings[category]={...DEFAULTS[category],...(savedSettings[category]||{})};
+  ids=load("rlxpm_ids",[]); history=load("rlxpm_history",[]); lastPrices=load("rlxpm_prices",{});
+  renderSettings(); renderIds(); renderCards(); renderHistory(); applyTheme();
+  if (settings.monitoring.autoStart && ids.length) start();
+})();
+</script>
+</body>
+</html>
